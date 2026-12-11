@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="sw">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Forex Signal — BUY / SELL / WAIT</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  :root{
+    --bg:#ffffff; --panel:#f3f5f8; --border:#dfe4ea; --text:#111827;
+    --muted:#6b7280; --buy:#16a34a; --sell:#dc2626; --wait:#d97706; --accent:#2563eb;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;}
+  header{padding:14px 16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:2px;}
+  header h1{margin:0;font-size:17px;letter-spacing:.2px;}
+  header p{margin:0;color:var(--muted);font-size:12px;}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--border);}
+  .controls input,.controls select,.controls button{
+    background:#ffffff;border:1px solid var(--border);color:var(--text);
+    padding:8px 10px;border-radius:8px;font-size:13px;
+  }
+  .controls input{width:120px;}
+  .controls button{background:var(--accent);border:none;color:#ffffff;font-weight:600;cursor:pointer;}
+  .controls button:disabled{opacity:.5;}
+  #status{padding:8px 16px 0;color:var(--muted);font-size:12px;min-height:26px;}
+  #badge{
+    margin:10px 8px;padding:14px;border-radius:12px;border:1px solid var(--border);
+    display:flex;align-items:center;justify-content:space-between;background:var(--panel);
+  }
+  #badge .label{font-size:12px;color:var(--muted);}
+  #badge .signal{font-size:26px;font-weight:700;letter-spacing:.5px;}
+  #badge .why{font-size:12px;color:var(--muted);max-width:62%;text-align:right;white-space:pre-line;line-height:1.5;}
+  #chartWrap{position:relative;height:78vh;min-height:420px;margin:0 8px 16px;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:#fff;}
+  #chart{position:absolute;inset:0;}
+  #overlay{position:absolute;left:0;top:0;bottom:30px;right:62px;overflow:hidden;pointer-events:none;z-index:5;}
+  .sig{position:absolute;display:flex;flex-direction:column;align-items:center;gap:4px;transform:translateX(-50%);pointer-events:none;}
+  .sig.sell{transform:translate(-50%,-100%);}
+  .sig .info{background:#6b7280;color:#fff;font-size:10px;font-weight:500;padding:3px 7px;border-radius:4px;line-height:1.35;text-align:center;white-space:nowrap;}
+  .sig .tag{position:relative;font-size:14px;font-weight:700;padding:6px 14px;border-radius:4px;color:#fff;letter-spacing:.3px;}
+  .sig.buy .tag{background:#22c55e;}
+  .sig.sell .tag{background:#ef4444;}
+  .sig.buy .tag::before{content:'';position:absolute;top:-5px;left:50%;margin-left:-5px;border:5px solid transparent;border-top:0;border-bottom-color:#22c55e;}
+  .sig.sell .tag::after{content:'';position:absolute;bottom:-5px;left:50%;margin-left:-5px;border:5px solid transparent;border-bottom:0;border-top-color:#ef4444;}
+  .sig.done{opacity:.55;}
+  footer{padding:10px 16px 24px;color:var(--muted);font-size:11px;}
+  a{color:var(--accent);}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>AI Forex Signal Indicator</h1>
+  <p>EMA20/EMA50 + RSI14 + ADX14 + ATR → BUY / SELL na TP / SL kwenye chati (live)</p>
+</header>
+
+<div class="controls">
+  <select id="symbol">
+    <option value="XAU/USD">XAU/USD (Gold)</option>
+    <option value="EUR/USD">EUR/USD</option>
+    <option value="GBP/USD">GBP/USD</option>
+    <option value="USD/JPY">USD/JPY</option>
+    <option value="BTC/USD">BTC/USD</option>
+  </select>
+  <select id="interval">
+    <option value="1min">1 min</option>
+    <option value="5min" selected>5 min</option>
+    <option value="15min">15 min</option>
+    <option value="1h">1 hour</option>
+  </select>
+  <input id="apikey" type="password" placeholder="Twelve Data API key">
+  <button id="saveKeyBtn">Hifadhi key</button>
+  <button id="clearKeyBtn">Futa key</button>
+  <button id="loadBtn">Pakia data</button>
+</div>
+<div id="status"></div>
+
+<div id="badge">
+  <div>
+    <div class="label">ISHARA YA SASA</div>
+    <div class="signal" id="signalText">—</div>
+  </div>
+  <div class="why" id="signalWhy">Bonyeza "Pakia data" kuanza.</div>
+</div>
+
+<div id="chartWrap">
+  <div id="chart"></div>
+  <div id="overlay"></div>
+</div>
+
+<footer>
+  Chanzo cha data: Twelve Data API (unahitaji ufungue akaunti ya bure kupata API key kwenye
+  <a href="https://twelvedata.com" target="_blank" rel="noopener">twelvedata.com</a>).
+  Bei ya live (kila sekunde) inahitaji plan inayoruhusu WebSocket.
+  Hii si ushauri wa kifedha — ni zana ya kujifunzia tu; fanya utafiti wako kabla ya kufanya biashara.
+</footer>
+
+<script>
+const statusEl = document.getElementById('status');
+const signalText = document.getElementById('signalText');
+const signalWhy = document.getElementById('signalWhy');
+const loadBtn = document.getElementById('loadBtn');
+const keyInput = document.getElementById('apikey');
+
+// ---------- CHART ----------
+const chart = LightweightCharts.createChart(document.getElementById('chart'), {
+  layout:{ background:{color:'#ffffff'}, textColor:'#374151' },
+  grid:{ vertLines:{color:'#eef1f4'}, horzLines:{color:'#eef1f4'} },
+  rightPriceScale:{ borderColor:'#d1d5db' },
+  timeScale:{ borderColor:'#d1d5db', timeVisible:true, secondsVisible:true, rightOffset:8, barSpacing:12 },
+  handleScroll:{ mouseWheel:true, pressedMouseMove:true, horzTouchDrag:true, vertTouchDrag:false },
+  handleScale:{ mouseWheel:true, pinch:true, axisPressedMouseMove:true },
+  kineticScroll:{ touch:true, mouse:true },
+});
+const candleSeries = chart.addCandlestickSeries({
+  upColor:'#26a69a', downColor:'#ef4444', borderVisible:false,
+  wickUpColor:'#26a69a', wickDownColor:'#ef4444',
+});
+const ema20Series = chart.addLineSeries({ color:'#2563eb', lineWidth:1 });
+const ema50Series = chart.addLineSeries({ color:'#f59e0b', lineWidth:1 });
+new ResizeObserver(entries=>{
+  const r = entries[0].contentRect;
+  chart.applyOptions({ width:r.width, height:r.height });
+}).observe(document.getElementById('chart'));
+
+// ---------- INDICATORS ----------
+function ema(values, period){
+  const k = 2/(period+1);
+  const out = new Array(values.length).fill(null);
+  let prev = null;
+  for(let i=0;i<values.length;i++){
+    if(values[i]==null){ continue; }
+    if(prev===null){ prev = values[i]; out[i]=prev; continue; }
+    prev = values[i]*k + prev*(1-k);
+    out[i]=prev;
+  }
+  return out;
+}
+
+function rsi(closes, period=14){
+  const out = new Array(closes.length).fill(null);
+  if(closes.length <= period) return out;
+  let gains=0, losses=0;
+  for(let i=1;i<=period && i<closes.length;i++){
+    const d = closes[i]-closes[i-1];
+    if(d>=0) gains+=d; else losses-=d;
+  }
+  let avgGain = gains/period, avgLoss = losses/period;
+  out[period] = avgLoss===0 ? 100 : 100-(100/(1+avgGain/avgLoss));
+  for(let i=period+1;i<closes.length;i++){
+    const d = closes[i]-closes[i-1];
+    const g = d>0?d:0, l = d<0?-d:0;
+    avgGain = (avgGain*(period-1)+g)/period;
+    avgLoss = (avgLoss*(period-1)+l)/period;
+    out[i] = avgLoss===0 ? 100 : 100-(100/(1+avgGain/avgLoss));
+  }
+  return out;
+}
+
+function adx(highs, lows, closes, period=14){
+  const n = closes.length;
+  const tr=[], plusDM=[], minusDM=[];
+  for(let i=0;i<n;i++){
+    if(i===0){ tr.push(null); plusDM.push(null); minusDM.push(null); continue; }
+    const upMove = highs[i]-highs[i-1];
+    const downMove = lows[i-1]-lows[i];
+    plusDM.push(upMove>downMove && upMove>0 ? upMove : 0);
+    minusDM.push(downMove>upMove && downMove>0 ? downMove : 0);
+    tr.push(Math.max(highs[i]-lows[i], Math.abs(highs[i]-closes[i-1]), Math.abs(lows[i]-closes[i-1])));
+  }
+  function smooth(arr){
+    const out = new Array(n).fill(null);
+    let sum=0;
+    for(let i=1;i<=period && i<n;i++) sum += arr[i]||0;
+    out[period]=sum;
+    for(let i=period+1;i<n;i++) out[i] = out[i-1]-(out[i-1]/period)+(arr[i]||0);
+    return out;
+  }
+  const trS = smooth(tr), pdmS = smooth(plusDM), mdmS = smooth(minusDM);
+  const plusDI=new Array(n).fill(null), minusDI=new Array(n).fill(null), dx=new Array(n).fill(null);
+  for(let i=period;i<n;i++){
+    if(!trS[i]) continue;
+    plusDI[i] = 100*pdmS[i]/trS[i];
+    minusDI[i] = 100*mdmS[i]/trS[i];
+    const sum = plusDI[i]+minusDI[i];
+    dx[i] = sum===0 ? 0 : 100*Math.abs(plusDI[i]-minusDI[i])/sum;
+  }
+  const adxOut = new Array(n).fill(null);
+  let sum=0, count=0;
+  for(let i=period;i<period*2 && i<n;i++){ if(dx[i]!=null){ sum+=dx[i]; count++; } }
+  if(count>0) adxOut[period*2-1] = sum/count;
+  for(let i=period*2;i<n;i++){
+    if(adxOut[i-1]==null) continue;
+    adxOut[i] = (adxOut[i-1]*(period-1)+dx[i])/period;
+  }
+  return adxOut;
+}
+
+function computeSignal(i, ema20, ema50, rsiArr, adxArr){
+  if(ema20[i]==null||ema50[i]==null||rsiArr[i]==null||adxArr[i]==null) return null;
+  const trendUp = ema20[i] > ema50[i];
+  const strong = adxArr[i] >= 20;
+  if(!strong) return 'WAIT';
+  if(trendUp && rsiArr[i] < 70) return 'BUY';
+  if(!trendUp && rsiArr[i] > 30) return 'SELL';
+  return 'WAIT';
+}
+
+// ---------- ATR ----------
+function atr(highs, lows, closes, period=14){
+  const n = closes.length, out = new Array(n).fill(null);
+  if(n <= period) return out;
+  const tr = [null];
+  for(let i=1;i<n;i++){
+    tr.push(Math.max(highs[i]-lows[i], Math.abs(highs[i]-closes[i-1]), Math.abs(lows[i]-closes[i-1])));
+  }
+  let sum = 0;
+  for(let i=1;i<=period;i++) sum += tr[i];
+  out[period] = sum/period;
+  for(let i=period+1;i<n;i++) out[i] = (out[i-1]*(period-1)+tr[i])/period;
+  return out;
+}
+
+function fmt(p){ return p > 100 ? p.toFixed(2) : (p > 10 ? p.toFixed(3) : p.toFixed(5)); }
+
+// ---------- TRADES (BUY/SELL + TP/SL) ----------
+// Ishara inatolewa tu kwenye mshumaa uliofungwa (haibadiliki baadaye / hakuna repaint).
+// BUY : EMA20 > EMA50, bei ivuke juu ya EMA20, ADX>=20, RSI<70
+// SELL: EMA20 < EMA50, bei ishuke chini ya EMA20, ADX>=20, RSI>30
+// SL = 1.5 x ATR, TP = 2 x SL (RR 1:2). Ikigusa SL na TP kwenye mshumaa mmoja, SL inahesabiwa kwanza.
+function buildTrades(c, e20, e50, rsiArr, adxArr, atrArr){
+  const trades = [];
+  let open = null;
+  const lastClosed = c.length - 2;
+  for(let k=1;k<=lastClosed;k++){
+    if(open){
+      const buy = open.side === 'BUY';
+      const hitSL = buy ? c[k].low <= open.sl : c[k].high >= open.sl;
+      const hitTP = buy ? c[k].high >= open.tp : c[k].low <= open.tp;
+      if(hitSL || hitTP){ open.result = hitSL ? 'SL' : 'TP'; open.endTime = c[k].time; open = null; }
+      continue;
+    }
+    if(e20[k]==null||e50[k]==null||e20[k-1]==null||rsiArr[k]==null||adxArr[k]==null||atrArr[k]==null) continue;
+    if(adxArr[k] < 20) continue;
+    const trendUp = e20[k] > e50[k];
+    let side = null;
+    if(trendUp && c[k-1].close <= e20[k-1] && c[k].close > e20[k] && rsiArr[k] < 70) side = 'BUY';
+    if(!trendUp && c[k-1].close >= e20[k-1] && c[k].close < e20[k] && rsiArr[k] > 30) side = 'SELL';
+    if(!side) continue;
+    const entry = c[k].close, risk = 1.5*atrArr[k];
+    open = {
+      side, time:c[k].time, entry,
+      sl: side==='BUY' ? entry-risk : entry+risk,
+      tp: side==='BUY' ? entry+2*risk : entry-2*risk,
+      result:null, endTime:null
+    };
+    trades.push(open);
+  }
+  trades.forEach(t=>{ if(!t.result) t.endTime = c[c.length-1].time; });
+  return trades;
+}
+
+// ---------- RENDER (full or live update) ----------
+let liveCandles = [];
+let stepSec = 300;
+let tradeSeries = [];
+let lastTrades = [];
+
+let sigEls = [];
+
+function drawTrades(trades){
+  const overlay = document.getElementById('overlay');
+  overlay.innerHTML = '';
+  sigEls = [];
+  trades.slice(-8).forEach(t=>{
+    const c = liveCandles.find(x=>x.time === t.time);
+    if(!c) return;
+    const buy = t.side === 'BUY';
+    const el = document.createElement('div');
+    el.className = 'sig ' + (buy ? 'buy' : 'sell') + (t.result ? ' done' : '');
+    el.style.display = 'none';
+    const info = '<div class="info">TP: ' + fmt(t.tp) + (t.result==='TP' ? ' ✔' : '') +
+                 '<br>SL: ' + fmt(t.sl) + (t.result==='SL' ? ' ✔' : '') + '</div>';
+    const tag = '<div class="tag">' + t.side + '</div>';
+    el.innerHTML = buy ? info + tag : tag + info;
+    overlay.appendChild(el);
+    sigEls.push({ el, time:t.time, price: buy ? c.low : c.high, buy });
+  });
+}
+
+// weka lebo za BUY/SELL mahali pa mishumaa (inafuata chati unaposogeza/kuvuta)
+function positionTags(){
+  const ov = document.getElementById('overlay');
+  const maxX = ov.clientWidth;
+  for(const s of sigEls){
+    const x = chart.timeScale().timeToCoordinate(s.time);
+    const y = candleSeries.priceToCoordinate(s.price);
+    if(x == null || y == null || x < 0 || x > maxX){ s.el.style.display = 'none'; continue; }
+    s.el.style.display = 'flex';
+    s.el.style.left = x + 'px';
+    s.el.style.top = (s.buy ? y + 8 : y - 8) + 'px';
+  }
+}
+function tagLoop(){ positionTags(); requestAnimationFrame(tagLoop); }
+
+function updateBadge(trades){
+  const t = trades[trades.length-1];
+  const wins = trades.filter(x=>x.result==='TP').length;
+  const losses = trades.filter(x=>x.result==='SL').length;
+  const stats = `Zilizopita: ${wins} TP · ${losses} SL`;
+  if(t && !t.result){
+    signalText.textContent = t.side;
+    signalText.style.color = t.side==='BUY' ? 'var(--buy)' : 'var(--sell)';
+    signalWhy.textContent = `Entry ${fmt(t.entry)}\nTP ${fmt(t.tp)} · SL ${fmt(t.sl)}\n${stats}`;
+  } else {
+    signalText.textContent = 'WAIT';
+    signalText.style.color = 'var(--wait)';
+    signalWhy.textContent = `Subiri ishara mpya\n${stats}`;
+  }
+}
+
+function render(full, newCandle){
+  const n = liveCandles.length;
+  if(!n) return;
+  const closes = liveCandles.map(c=>c.close);
+  const highs  = liveCandles.map(c=>c.high);
+  const lows   = liveCandles.map(c=>c.low);
+  const e20 = ema(closes,20), e50 = ema(closes,50);
+  const i = n-1;
+
+  if(full){
+    candleSeries.setData(liveCandles);
+    ema20Series.setData(liveCandles.map((c,k)=>({time:c.time,value:e20[k]})).filter(d=>d.value!=null));
+    ema50Series.setData(liveCandles.map((c,k)=>({time:c.time,value:e50[k]})).filter(d=>d.value!=null));
+  } else {
+    candleSeries.update(liveCandles[i]);
+    if(e20[i]!=null) ema20Series.update({time:liveCandles[i].time, value:e20[i]});
+    if(e50[i]!=null) ema50Series.update({time:liveCandles[i].time, value:e50[i]});
+  }
+
+  if(full || newCandle){
+    const rsiArr = rsi(closes,14), adxArr = adx(highs,lows,closes,14), atrArr = atr(highs,lows,closes,14);
+    lastTrades = buildTrades(liveCandles, e20, e50, rsiArr, adxArr, atrArr);
+    drawTrades(lastTrades);
+    updateBadge(lastTrades);
+  }
+}
+
+// ---------- LIVE ----------
+let ws = null, wsBeat = null, pollTimer = null, watchdog = null, uiTimer = null;
+let latestPrice = null;
+
+function onTick(price, ts){
+  if(!liveCandles.length || !isFinite(price)) return;
+  const bucket = Math.floor(ts/stepSec)*stepSec;
+  let last = liveCandles[liveCandles.length-1];
+  let isNew = false;
+  if(bucket > last.time){
+    last = { time:bucket, open:price, high:price, low:price, close:price };
+    liveCandles.push(last);
+    isNew = true;
+  } else {
+    last.high = Math.max(last.high, price);
+    last.low  = Math.min(last.low, price);
+    last.close = price;
+  }
+  render(false, isNew);
+}
+
+function stopLive(){
+  if(ws){ ws.onclose = null; try{ ws.close(); }catch(e){} ws = null; }
+  clearInterval(wsBeat); clearInterval(pollTimer); clearTimeout(watchdog); clearInterval(uiTimer);
+  latestPrice = null;
+}
+
+// bei mpya inatumika mara moja kwa sekunde (simu isizidiwe)
+function startUiTimer(){
+  uiTimer = setInterval(()=>{
+    if(latestPrice != null){
+      onTick(latestPrice, Math.floor(Date.now()/1000));
+      latestPrice = null;
+    }
+  }, 1000);
+}
+
+// BTC/USD: Binance (bure, kila sekunde, hakuna key)
+function startBinance(){
+  statusEl.textContent = 'Inaunganisha Binance...';
+  ws = new WebSocket('wss://stream.binance.com:9443/ws/btcusdt@trade');
+  ws.onopen = ()=>{ statusEl.textContent = '🟢 Live: BTC (Binance) — kila sekunde'; };
+  ws.onmessage = (m)=>{ try{ latestPrice = +JSON.parse(m.data).p; }catch(e){} };
+  ws.onerror = ()=>{ statusEl.textContent = '❌ Binance: muunganisho umeshindwa.'; };
+}
+
+// Plan ya bure ya Twelve Data: bei kila sekunde 10
+function startPolling(symbol){
+  if(ws){ ws.onclose = null; try{ ws.close(); }catch(e){} ws = null; }
+  clearInterval(wsBeat); clearTimeout(watchdog); clearInterval(pollTimer);
+  const key = keyInput.value.trim();
+  statusEl.textContent = '🟡 Live ya polepole: bei inasasishwa kila sekunde 10 (WebSocket haipatikani kwenye plan yako).';
+  async function poll(){
+    try{
+      const r = await fetch(`https://api.twelvedata.com/price?symbol=${encodeURIComponent(symbol)}&apikey=${encodeURIComponent(key)}`);
+      const j = await r.json();
+      if(j.price != null){ latestPrice = +j.price; }
+      else if(j.message){ statusEl.textContent = '⚠️ ' + j.message; }
+    }catch(e){}
+  }
+  poll();
+  pollTimer = setInterval(poll, 10000);
+}
+
+function startTwelveWS(symbol){
+  const key = keyInput.value.trim();
+  statusEl.textContent = 'Inaunganisha live...';
+  let gotPrice = false;
+  ws = new WebSocket('wss://ws.twelvedata.com/v1/quotes/price?apikey=' + encodeURIComponent(key));
+  ws.onopen = ()=>{
+    ws.send(JSON.stringify({ action:'subscribe', params:{ symbols: symbol } }));
+    wsBeat = setInterval(()=>{ if(ws && ws.readyState===1) ws.send(JSON.stringify({action:'heartbeat'})); }, 10000);
+  };
+  ws.onmessage = (m)=>{
+    let d; try{ d = JSON.parse(m.data); }catch(e){ return; }
+    if(d.event === 'subscribe-status' && d.fails && d.fails.length){ startPolling(symbol); return; }
+    if(d.event === 'price'){
+      if(!gotPrice){ gotPrice = true; statusEl.textContent = '🟢 Live: ' + symbol + ' — kila sekunde'; }
+      latestPrice = +d.price;
+    }
+  };
+  ws.onerror = ()=>{ if(!gotPrice) startPolling(symbol); };
+  ws.onclose = ()=>{ if(!gotPrice) startPolling(symbol); };
+  // kama hakuna bei ndani ya sekunde 8, tumia njia ya polepole
+  watchdog = setTimeout(()=>{ if(!gotPrice) startPolling(symbol); }, 8000);
+}
+
+function startLive(symbol){
+  stopLive();
+  startUiTimer();
+  if(symbol === 'BTC/USD') startBinance();
+  else startTwelveWS(symbol);
+}
+
+// ---------- LOAD HISTORY ----------
+async function loadData(){
+  const key = document.getElementById('apikey').value.trim();
+  const symbol = document.getElementById('symbol').value;
+  const interval = document.getElementById('interval').value;
+  if(!key){ statusEl.textContent = '⚠️ Weka Twelve Data API key kwanza.'; return; }
+
+  loadBtn.disabled = true;
+  statusEl.textContent = 'Inapakia data ya ' + symbol + ' (' + interval + ')...';
+
+  try{
+    const url = `https://api.twelvedata.com/time_series?symbol=${encodeURIComponent(symbol)}&interval=${interval}&outputsize=200&timezone=UTC&apikey=${encodeURIComponent(key)}`;
+    const res = await fetch(url);
+    const json = await res.json();
+    if(json.status === 'error' || !json.values){
+      statusEl.textContent = '❌ Hitilafu: ' + (json.message || 'imeshindwa kupata data');
+      loadBtn.disabled = false;
+      return;
+    }
+    const rows = json.values.slice().reverse();
+    liveCandles = rows.map(r => ({
+      time: Math.floor(new Date(r.datetime.replace(' ','T')+'Z').getTime()/1000),
+      open:+r.open, high:+r.high, low:+r.low, close:+r.close
+    }));
+    stepSec = {'1min':60,'5min':300,'15min':900,'1h':3600}[interval];
+
+    render(true, false);
+
+    // chati kubwa: onyesha mishumaa 60 za mwisho tu
+    const n = liveCandles.length;
+    chart.timeScale().setVisibleLogicalRange({ from: n - 60, to: n + 5 });
+
+    statusEl.textContent = '✅ Data imepakiwa: ' + new Date().toLocaleTimeString() + ' · inaunganisha live...';
+    startLive(symbol);
+  }catch(err){
+    statusEl.textContent = '❌ Hitilafu ya mtandao: ' + err.message;
+  }
+  loadBtn.disabled = false;
+}
+
+loadBtn.addEventListener('click', loadData);
+tagLoop();
+
+// ---------- HIFADHI API KEY ----------
+const KEY_NAME = 'td_api_key';
+
+try{
+  const saved = localStorage.getItem(KEY_NAME);
+  if(saved){
+    keyInput.value = saved;
+    statusEl.textContent = '🔑 API key imepakiwa kutoka kwenye simu. Bonyeza "Pakia data".';
+  }
+}catch(e){}
+
+document.getElementById('saveKeyBtn').addEventListener('click', ()=>{
+  const k = keyInput.value.trim();
+  if(!k){ statusEl.textContent = '⚠️ Andika API key kwanza kisha ubonyeze Hifadhi.'; return; }
+  try{
+    localStorage.setItem(KEY_NAME, k);
+    statusEl.textContent = '✅ API key imehifadhiwa. Haitaulizwa tena.';
+  }catch(e){
+    statusEl.textContent = '❌ Imeshindwa kuhifadhi (kivinjari kimezuia).';
+  }
+});
+
+document.getElementById('clearKeyBtn').addEventListener('click', ()=>{
+  try{ localStorage.removeItem(KEY_NAME); }catch(e){}
+  keyInput.value = '';
+  statusEl.textContent = '🗑️ API key imefutwa.';
+});
+</script>
+</body>
+</html>
